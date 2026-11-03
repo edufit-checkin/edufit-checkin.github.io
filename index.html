@@ -192,6 +192,11 @@ input[type="file"].hidden-input{
 .qr-sheet img{width:100%;height:auto;display:block;border-radius:10px;border:1px solid var(--border);}
 .qr-url{font-size:11px;color:var(--text-2);word-break:break-all;text-align:center;margin:8px 0 12px;}
 .qr-sheet .btn + .btn{margin-top:8px;}
+.day-title{font-size:17px;font-weight:700;text-align:center;margin:6px 0 4px;}
+.day-sub{font-size:13px;color:var(--text-2);text-align:center;margin-bottom:14px;}
+.day-btn{display:flex;justify-content:space-between;align-items:center;}
+.day-btn b{font-weight:600;}
+.day-btn.btn-ghost{margin-top:14px !important;}
 .sync-pill{white-space:nowrap;flex:none;}
 header.topbar h1{white-space:nowrap;}
 @media (max-width: 380px){
@@ -757,29 +762,41 @@ function handleExcelFile(file){
         });
       });
 
-      var noPhoneCount = attendees.filter(function(a){ return a.noPhone; }).length;
-
-      state = {
-        fileName: file.name,
-        headerRow: primary.aoa[primary.analysis.headerRow],
-        nameIdx: primary.analysis.nameIdx,
-        phoneIdx: primary.analysis.phoneIdx,
-        autoMapped: primary.analysis.fallback || false,
-        attendees: attendees,
-        meta: {
-          sheetName: primary.name,
-          multiSheet: wb.SheetNames.length > 1,
-          allSheets: wb.SheetNames,
-          auxSheetNames: auxSheetNames,
-          filledFromAux: filledFromAux,
-          ambiguousCount: Object.keys(ambiguous).length,
-          noPhoneCount: noPhoneCount
+      var headerRow = primary.aoa[primary.analysis.headerRow];
+      var finish = function(day){
+        var list = attendees;
+        if (day){
+          list = attendees.filter(function(a){ return normCell(a.row[day.idx]) !== ""; });
+          list.forEach(function(a, i){ a.id = "A" + String(i + 1).padStart(4, "0"); });
         }
+        state = {
+          fileName: file.name,
+          headerRow: headerRow,
+          nameIdx: primary.analysis.nameIdx,
+          phoneIdx: primary.analysis.phoneIdx,
+          autoMapped: primary.analysis.fallback || false,
+          attendees: list,
+          meta: {
+            sheetName: primary.name,
+            multiSheet: wb.SheetNames.length > 1,
+            allSheets: wb.SheetNames,
+            auxSheetNames: auxSheetNames,
+            filledFromAux: filledFromAux,
+            ambiguousCount: Object.keys(ambiguous).length,
+            noPhoneCount: list.filter(function(a){ return a.noPhone; }).length,
+            dayLabel: day ? day.label : ""
+          }
+        };
+        saveState();
+        renderListLoaded();
+        switchView("view-list");
+        syncRebuild();
       };
-      saveState();
-      renderListLoaded();
-      switchView("view-list");
-      syncRebuild();
+
+      // 날짜별 신청(O 표시) 열이 있으면 어느 날을 확인할지 먼저 고른다
+      var days = findDayCols(headerRow, primary.dataRows, primary.analysis.nameIdx);
+      if (days.length) showDayPicker(days, attendees.length, finish);
+      else finish(null);
     }catch(err){
       console.error(err);
       alert("엑셀을 읽는 중 오류가 발생했습니다. 파일 형식을 확인해주세요.");
@@ -829,7 +846,74 @@ function analyzeAoa(aoa){
   if (!best){
     best = { headerRow: 0, nameIdx: 0, phoneIdx: 1, score: 0, hasPhone: false, fallback: true };
   }
+  // 헤더로 번호 열을 못 찾으면('비고' 열에 번호를 적은 출석부 등) 값으로 찾는다
+  if (!best.fallback && !best.hasPhone){
+    var guess = guessPhoneCol(aoa, best.headerRow, best.nameIdx);
+    if (guess !== -1){
+      best.phoneIdx = guess;
+      best.hasPhone = true;
+      best.phoneByContent = true;
+    }
+  }
   return best;
+}
+
+/* 이름이 있는 행 중 절반 이상이 휴대전화 번호 모양인 열(가장 많은 열)을 고른다 */
+var MOBILE_RE = /^01[016789]\d{7,8}$/;
+function guessPhoneCol(aoa, headerRowIdx, nameIdx){
+  var counts = {}, total = 0;
+  for (var r = headerRowIdx + 1; r < aoa.length; r++){
+    var row = aoa[r] || [];
+    if (!normCell(row[nameIdx])) continue;
+    total++;
+    for (var c = 0; c < row.length; c++){
+      if (c === nameIdx) continue;
+      if (MOBILE_RE.test(onlyDigits(normCell(row[c])))) counts[c] = (counts[c] || 0) + 1;
+    }
+  }
+  var bestCol = -1, bestN = 0;
+  Object.keys(counts).forEach(function(k){
+    if (counts[k] > bestN){ bestN = counts[k]; bestCol = +k; }
+  });
+  return (total && bestN * 2 >= total) ? bestCol : -1;
+}
+
+/* 날짜별 신청 열 찾기: 헤더가 날짜(11. 9.(월), 11/9, 2일차 등)이고
+   값이 O·○·V·1처럼 짧은 표시이거나 빈칸인 열 */
+var DAY_HEADER_RE = /^(\d{4}\s*[.\/-]\s*)?\d{1,2}\s*[.\/\-월]\s*\d{1,2}|^\d+\s*일\s*차/;
+function findDayCols(header, dataRows, nameIdx){
+  var days = [];
+  var named = dataRows.filter(function(row){ return normCell(row[nameIdx]) !== ""; });
+  (header || []).forEach(function(h, c){
+    var label = normCell(h);
+    if (c === nameIdx || !DAY_HEADER_RE.test(label)) return;
+    var count = 0, ok = true;
+    named.forEach(function(row){
+      var v = normCell(row[c]);
+      if (!v) return;
+      if (v.length > 2) ok = false;
+      count++;
+    });
+    if (ok && count) days.push({ idx: c, label: label, count: count });
+  });
+  // 날짜 열이 하나뿐이고 전원 표시돼 있으면 고를 필요가 없다
+  if (days.length === 1 && days[0].count === named.length) return [];
+  return days;
+}
+
+function showDayPicker(days, total, onPick){
+  var list = $("dayPickList");
+  list.innerHTML = "";
+  var add = function(label, count, day){
+    var btn = document.createElement("button");
+    btn.className = "btn day-btn" + (day ? " btn-secondary" : " btn-ghost");
+    btn.innerHTML = "<span>" + escapeHtml(label) + "</span><b>" + count + "명</b>";
+    btn.onclick = function(){ $("dayPickOverlay").style.display = "none"; onPick(day); };
+    list.appendChild(btn);
+  };
+  days.forEach(function(d){ add(d.label, d.count, d); });
+  add("전체", total, null);
+  $("dayPickOverlay").style.display = "flex";
 }
 
 function extractDataRows(aoa, headerRowIdx){
@@ -850,7 +934,8 @@ function renderListLoaded(){
   if (!has) return;
 
   $("statTotal").textContent = state.attendees.length;
-  $("statFile").textContent = state.fileName || "-";
+  var dayLabel = (state.meta || {}).dayLabel;
+  $("statFile").textContent = (state.fileName || "-") + (dayLabel ? " · " + dayLabel : "");
 
   var meta = state.meta || {};
   var lines = [];
@@ -1134,7 +1219,8 @@ function downloadExcel(){
   if (!state.attendees.length){ alert("먼저 명단을 업로드해주세요."); return; }
   var dropIdx = {};
   state.headerRow.forEach(function(h, i){
-    if (EXPORT_DROP_HEADER_WORDS.indexOf(canon(h)) !== -1) dropIdx[i] = true;
+    // 번호가 든 열은 이름이 '비고'여도 남긴다 (결과 합치기가 이름+번호로 맞춤)
+    if (i !== state.phoneIdx && EXPORT_DROP_HEADER_WORDS.indexOf(canon(h)) !== -1) dropIdx[i] = true;
   });
   var keepHeader = state.headerRow.filter(function(h, i){ return !dropIdx[i]; });
   var newHeader = keepHeader.concat(["출석확인시각", "종료확인시각"]);
@@ -1151,7 +1237,8 @@ function downloadExcel(){
   var base = (state.fileName || "출석부").replace(/\.(xlsx|xls)$/i, "");
   var stamp = new Date();
   var stampStr = stamp.getFullYear() + String(stamp.getMonth()+1).padStart(2,"0") + String(stamp.getDate()).padStart(2,"0");
-  saveWorkbook(wb, base + "_출석확인_" + stampStr + ".xlsx");
+  var dayTag = (state.meta && state.meta.dayLabel) ? "_" + state.meta.dayLabel.replace(/[\s\/\\:*?"<>|]/g, "") : "";
+  saveWorkbook(wb, base + dayTag + "_출석확인_" + stampStr + ".xlsx");
 }
 
 /* ---------------- Merge multiple device result files ---------------- */
@@ -1193,6 +1280,7 @@ async function mergeResultFiles(fileList){
       var nIdx = findColIndex(fileHeader, NAME_HEADER_WORDS);
       var pIdx = findColIndex(fileHeader, PHONE_HEADER_WORDS);
       if (nIdx === -1) nIdx = 0;
+      if (pIdx === -1) pIdx = guessPhoneCol(aoa, 0, nIdx);
       if (pIdx === -1) pIdx = 1;
 
       for (var r = 1; r < aoa.length; r++){
@@ -1893,6 +1981,13 @@ document.addEventListener("DOMContentLoaded", init);
     <div class="qr-url" id="selfQRUrl"></div>
     <button class="btn btn-primary" id="btnSelfQRSave">이미지 저장·공유</button>
     <button class="btn btn-ghost" id="btnSelfQRClose">닫기</button>
+  </div>
+</div>
+<div class="qr-overlay" id="dayPickOverlay">
+  <div class="qr-sheet">
+    <p class="day-title">몇 일차 출석을 확인할까요?</p>
+    <p class="day-sub">고른 날에 표시된 교육생만 명단으로 불러와요</p>
+    <div id="dayPickList"></div>
   </div>
 </div>
 <script>

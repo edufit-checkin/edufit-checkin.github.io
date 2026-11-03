@@ -9,6 +9,7 @@
   3. QR 셀프 체크인: 접수 닫힘/출석/중복/명단 없음/동명이인/종료/출석 없이 종료/서버 기록 삭제
   4. 서버에 이름·전화번호가 저장되지 않는지
   5. 100명 명단 준비 시간
+  6. '비고' 열에 번호가 있고 날짜별 신청(O)이 있는 출석부: 번호 인식, 일차 선택, 결과 파일·합치기
 """
 import json, os, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -183,6 +184,40 @@ def main():
         t = time.time(); connect_new(A); sec = time.time() - t
         print(f"  참고  100명 연결까지 {sec:.1f}초 (이 컴퓨터 기준)")
         check("100명 30초 이내 연결", sec < 30)
+        A.context.close()
+
+        print("[5] '비고' 열에 번호가 있는 출석부")
+        rosterMemo = os.path.join(DEMO, "test_8명_비고열번호_일차별.xlsx")
+        A = page(b, p, "iPhone 13", BASE + "/app.html"); A.set_input_files("#excelInput", rosterMemo); A.wait_for_timeout(300)
+        check("일차 선택 창 표시", A.is_visible("#dayPickOverlay"))
+        opts = [x.inner_text().replace("\n", " ") for x in A.query_selector_all("#dayPickList button")]
+        check("일차별 인원", opts == ["11. 9.(월) 8명", "11. 10.(화) 4명", "11. 11.(수) 5명", "전체 8명"], str(opts))
+        A.click("#dayPickList button:has-text('전체')"); A.wait_for_timeout(200)
+        check("전체 선택 시 8명", A.inner_text("#statTotal") == "8", A.inner_text("#statTotal"))
+        A.context.close()
+        A = page(b, p, "iPhone 13", BASE + "/app.html"); A.set_input_files("#excelInput", rosterMemo); A.wait_for_timeout(300)
+        A.click("#dayPickList button:has-text('11. 10.')"); A.wait_for_timeout(200)
+        check("11. 10. 선택 시 4명", A.inner_text("#statTotal") == "4", A.inner_text("#statTotal"))
+        check("선택한 일차 표시", "11. 10.(화)" in A.inner_text("#statFile"), A.inner_text("#statFile"))
+        check("번호 없음 경고 없음", not A.is_visible("#mappingBanner"), A.inner_text("#mappingBanner"))
+        rows = status_rows(A)
+        check("현황에 번호없음 표시 없음", not any("번호없음" in r for r in rows), str(rows[:2]))
+        keypad(A, "2005"); A.wait_for_timeout(200)
+        t = A.inner_text("#view-checkin")
+        check("뒷자리로 교육생 찾기", "일치하는 인원이 없어요" not in t and "파" in t, t[:80])
+        A.click("[data-view=view-status]")
+        with A.expect_download() as dl: A.click("#btnDownload")
+        import openpyxl, tempfile
+        out = os.path.join(tempfile.mkdtemp(), "결과.xlsx"); dl.value.save_as(out)
+        ws = openpyxl.load_workbook(out).active
+        head = [c.value for c in ws[1]]
+        check("결과 파일에 번호 열 유지", "비고" in head, str(head))
+        if "비고" in head:
+            col = head.index("비고")
+            check("결과 파일 번호 값", ws.cell(2, col + 1).value == "010-1111-2001", str(ws.cell(2, col + 1).value))
+        A.set_input_files("#mergeInput", [out, out]); A.wait_for_timeout(400)
+        check("결과 파일 이름에 일차", "11.10.(화)" in dl.value.suggested_filename, dl.value.suggested_filename)
+        check("결과 합치기", A.inner_text("#mgTotal") == "4", A.inner_text("#mgTotal"))
         b.close()
 
     srv.shutdown()
